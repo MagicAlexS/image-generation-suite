@@ -15,7 +15,7 @@ globalThis.toastr = Object.fromEntries(['info', 'warning', 'error', 'success'].m
 const hostURL = moduleURL(`
     const state = globalThis.__igsPromptInjectionTest;
     export const extension_settings = state.extension_settings;
-    export const event_types = { CHAT_COMPLETION_PROMPT_READY: 'prompt', MESSAGE_RECEIVED: 'message' };
+    export const event_types = { CHAT_COMPLETION_PROMPT_READY: 'prompt', MESSAGE_RECEIVED: 'message', GENERATE_AFTER_DATA: 'generate_after_data' };
     export const eventSource = {
         on(type, handler) { state.handlers.set(type, handler); },
         removeListener(type, handler) { if (state.handlers.get(type) === handler) state.handlers.delete(type); }
@@ -206,4 +206,64 @@ test('comma-separated tag output is extracted and passed unchanged to image gene
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(state.generations.length, 1);
     assert.deepEqual(state.generations[0], [profile, description, 0, tag]);
+});
+
+// === Text completion injection tag ({{igs_injection}}) ===
+
+test('text completion: a placed injection tag is resolved in place, preserving surrounding prompt text', async () => {
+    const { profile } = reset();
+    profile.prompt.frequency = 1;
+    const eventData = { prompt: 'System preamble.\n{{igs_injection}}\nUser: hello\nAssistant:' };
+    await state.handlers.get('generate_after_data')(eventData, false);
+    assert.ok(!eventData.prompt.includes('{{igs_injection}}'), 'the tag is consumed');
+    assert.ok(eventData.prompt.startsWith('System preamble.\n'), 'text before the tag is preserved');
+    assert.ok(eventData.prompt.endsWith('\nUser: hello\nAssistant:'), 'text after the tag is preserved');
+    const injected = eventData.prompt.replace('System preamble.\n', '').replace('\nUser: hello\nAssistant:', '');
+    assert.ok(injected.length > 0, 'the tag position now holds injection content');
+    assert.ok(injected.includes('<image_generation>'), 'the scene instructions were substituted');
+});
+
+test('text completion: tag helpers match case-insensitively and replace every occurrence literally', async () => {
+    assert.ok(detection.hasInjectionTag('a {{IGS_INJECTION}} b'), 'detection is case-insensitive');
+    assert.ok(!detection.hasInjectionTag('no tag here'));
+    assert.ok(!detection.hasInjectionTag(undefined), 'non-strings are handled');
+    assert.equal(detection.resolveInjectionTag('a {{igs_injection}} b {{IGS_INJECTION}} c', 'X'), 'a X b X c');
+    assert.equal(detection.resolveInjectionTag('{{igs_injection}}', '$& literal'), '$& literal',
+        'dollar signs in the content are never treated as replacement patterns');
+    assert.equal(detection.TEXT_COMPLETION_INJECTION_TAG, '{{igs_injection}}');
+});
+
+test('text completion: when injection is not due, a placed tag is stripped without leaking placeholder text', async () => {
+    const { profile } = reset();
+    profile.prompt.frequency = 2;
+    profile.prompt.messageCounter = 0;
+    const eventData = { prompt: 'Before {{igs_injection}} after' };
+    await state.handlers.get('generate_after_data')(eventData, false);
+    assert.equal(eventData.prompt, 'Before  after', 'tag removed on a non-injection generation');
+    assert.equal(profile.prompt.messageCounter, 1);
+    const second = { prompt: 'Before {{igs_injection}} after' };
+    await state.handlers.get('generate_after_data')(second, false);
+    assert.ok(!second.prompt.includes('{{igs_injection}}'));
+    assert.notEqual(second.prompt, 'Before  after', 'content injected on the due generation');
+});
+
+test('text completion: without a tag the injection is appended to the end of the prompt', async () => {
+    const { profile } = reset();
+    profile.prompt.frequency = 1;
+    const eventData = { prompt: 'Just a flat prompt.' };
+    await state.handlers.get('generate_after_data')(eventData, false);
+    assert.ok(eventData.prompt.startsWith('Just a flat prompt.\n\n'), 'injection appended after a blank line');
+});
+
+test('text completion: disabled injection strips a placed tag and dry runs never touch the prompt', async () => {
+    const { profile } = reset();
+    profile.prompt.frequency = 1;
+    const dry = { prompt: 'x {{igs_injection}} y' };
+    await state.handlers.get('generate_after_data')(dry, true);
+    assert.equal(dry.prompt, 'x {{igs_injection}} y', 'dry runs leave the prompt untouched');
+    assert.ok(!profile.prompt.messageCounter, 'dry runs do not consume the frequency counter');
+    profile.prompt.enabled = false;
+    const disabled = { prompt: 'x {{igs_injection}} y' };
+    await state.handlers.get('generate_after_data')(disabled, false);
+    assert.equal(disabled.prompt, 'x  y', 'disabled injection still removes the tag');
 });

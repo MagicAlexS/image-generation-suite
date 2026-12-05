@@ -13,6 +13,54 @@ import { tr } from './i18n.js';
 let promptInjectionHandler = null;
 
 /**
+ * @type {Function|null} Stored reference to the text completion injection handler for cleanup.
+ */
+let textCompletionInjectionHandler = null;
+
+/**
+ * Tag that marks where the injection belongs in a text completion prompt.
+ * Text completion sends one flat prompt string, so position/role/depth
+ * settings cannot be applied automatically. Instead, users can place this
+ * tag anywhere in their prompt (e.g. in a Prompt Manager item) and the
+ * injection content is substituted in at generation time. SillyTavern
+ * leaves unknown {{...}} macros untouched, so the tag survives prompt
+ * assembly. When no tag is present, the injection is appended to the end
+ * of the prompt (legacy behavior).
+ */
+export const TEXT_COMPLETION_INJECTION_TAG = '{{igs_injection}}';
+
+/**
+ * Builds a case-insensitive regex matching the injection tag, escaped so
+ * that regex metacharacters in the tag are treated literally.
+ * @returns {RegExp} A new global regex (fresh instances avoid lastIndex bugs).
+ */
+function injectionTagRegex() {
+    const escaped = TEXT_COMPLETION_INJECTION_TAG.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(escaped, 'gi');
+}
+
+/**
+ * Checks whether a text completion prompt contains the injection tag.
+ * @param {string} prompt - The final prompt string.
+ * @returns {boolean} True when the tag is present (case-insensitive).
+ */
+export function hasInjectionTag(prompt) {
+    return typeof prompt === 'string' && injectionTagRegex().test(prompt);
+}
+
+/**
+ * Replaces every occurrence of the injection tag with the given content.
+ * The replacement is applied through a function so that dollar signs in
+ * the content are never interpreted as replacement patterns.
+ * @param {string} prompt - The final prompt string.
+ * @param {string} content - The injection content (empty string removes the tag).
+ * @returns {string} The prompt with all tags resolved.
+ */
+export function resolveInjectionTag(prompt, content) {
+    return prompt.replace(injectionTagRegex(), () => content);
+}
+
+/**
  * @type {Function|null} Stored reference to the message received handler for cleanup.
  */
 let messageReceivedHandler = null;
@@ -57,6 +105,119 @@ function resolveCustomMacro(macro) {
 }
 
 /**
+ * Checks and updates the per-profile frequency counter.
+ * @param {object} profile - The active profile.
+ * @returns {boolean} True when this generation should receive an injection.
+ */
+function shouldInjectThisGeneration(profile) {
+    // Initialize counter if not present
+    if (typeof profile.prompt.messageCounter === 'undefined') {
+        profile.prompt.messageCounter = 0;
+    }
+
+    // Check frequency gating
+    const frequency = profile.prompt.frequency || 1;
+    profile.prompt.messageCounter++;
+
+    if (profile.prompt.messageCounter < frequency) {
+        // Not yet time to inject, save the updated counter
+        saveProfiles();
+        return false;
+    }
+
+    // Reset counter since we've reached the frequency threshold
+    profile.prompt.messageCounter = 0;
+    saveProfiles();
+    return true;
+}
+
+/**
+ * Builds the full injection text: template (with built-in macro fallbacks),
+ * LoRA trigger descriptions, the selected character reference, and resolved
+ * user-defined custom macros.
+ * @param {object} profile - The active profile.
+ * @returns {Promise<string>} The injection content.
+ */
+async function buildInjectionContent(profile) {
+    const settings = getSettings();
+
+    // Build injection content starting from the template
+    let injectionContent = profile.prompt.template || '';
+    // A user-owned profile may have no built-in macros. Applying scene
+    // defaults should still produce usable instructions without changing
+    // that profile's macro definitions or touching custom templates.
+    if (profile.prompt.template === DEFAULT_SCENE_PROMPT || profile.prompt.template === TAG_SCENE_PROMPT) {
+        const definedMacros = new Set((profile.customMacros || []).map(macro => macro.id));
+        const fallbacks = {
+            minwords: '120', maxwords: '500',
+            perspective: '', camera: '', mood: '', focus: '', tone: '',
+        };
+        for (const [id, value] of Object.entries(fallbacks)) {
+            if (!definedMacros.has(id)) {
+                injectionContent = injectionContent.replaceAll(`{${id}}`, () => value);
+            }
+        }
+    }
+
+    // Scan for LoRA triggers in recent chat messages
+    const context = getContext();
+    const chat = context.chat || [];
+    const loraDepth = (profile.loras && profile.loras.depth) ? profile.loras.depth : 5;
+    const recentMessages = chat.slice(-loraDepth);
+    const matches = await scanForTriggers(profile, recentMessages);
+
+    // If LoRA matches found, append their descriptions
+    if (matches.length > 0) {
+        const loraDescriptions = compileLoraDescriptions(matches);
+        if (loraDescriptions) {
+            injectionContent += '\n' + loraDescriptions;
+        }
+    }
+
+    // If a character is selected, append the character defining prompt
+    const charProfileId = profile.activeCharacterProfileId;
+    const charProfile = charProfileId && settings.characterProfiles?.[charProfileId];
+    const characters = charProfile?.characters || [];
+    if (profile.activeCharacterId && characters.length > 0) {
+        const selectedChar = characters.find(c => c.id === profile.activeCharacterId);
+        if (selectedChar && selectedChar.prompt) {
+            let charDefining = profile.promptConstruction?.characterDefining || '';
+            if (charDefining) {
+                // Resolve {outfits} placeholder - build list of outfit descriptions
+                let outfitsList = '';
+                if (selectedChar.outfits && selectedChar.outfits.length > 0) {
+                    outfitsList = selectedChar.outfits
+                        .filter(o => o.name && o.description)
+                        .map(o => `"${o.name}, ${o.description}"`)
+                        .join(',\n');
+                }
+                // Expand once so reference text remains literal, even if it
+                // contains dollar signs or another reference placeholder.
+                const characterReference = {
+                    characterName: selectedChar.name || '',
+                    character: selectedChar.prompt,
+                    outfits: outfitsList,
+                };
+                charDefining = charDefining.replace(/\{(characterName|character|outfits)\}/g,
+                    (_, key) => characterReference[key]);
+
+                injectionContent += '\n' + charDefining;
+            }
+        }
+    }
+
+    // Resolve user-defined custom macros on the injection content
+    if (profile.customMacros && profile.customMacros.length > 0) {
+        for (const macro of profile.customMacros) {
+            const resolved = resolveCustomMacro(macro);
+            injectionContent = injectionContent.replaceAll(`{${macro.id}}`, () => resolved);
+        }
+    }
+
+    return injectionContent;
+}
+
+/**
  * Initializes the detection system by registering event handlers for
  * prompt injection and message-received regex scanning.
  */
@@ -70,7 +231,6 @@ export function initDetection() {
     promptInjectionHandler = async (eventData) => {
         try {
             const profile = getActiveProfile();
-            const settings = getSettings();
             if (!profile) {
                 return;
             }
@@ -79,101 +239,15 @@ export function initDetection() {
                 return;
             }
 
-            // Initialize counter if not present
-            if (typeof profile.prompt.messageCounter === 'undefined') {
-                profile.prompt.messageCounter = 0;
-            }
-
-            // Check frequency gating
-            const frequency = profile.prompt.frequency || 1;
-            profile.prompt.messageCounter++;
-
-            if (profile.prompt.messageCounter < frequency) {
-                // Not yet time to inject, save the updated counter
-                saveProfiles();
+            if (!shouldInjectThisGeneration(profile)) {
                 return;
             }
-
-            // Reset counter since we've reached the frequency threshold
-            profile.prompt.messageCounter = 0;
-            saveProfiles();
 
             // Determine injection role from position
             const position = profile.prompt.position || 'deep_system';
             const role = getRoleFromPosition(position);
 
-            // Build injection content starting from the template
-            let injectionContent = profile.prompt.template || '';
-            // A user-owned profile may have no built-in macros. Applying scene
-            // defaults should still produce usable instructions without changing
-            // that profile's macro definitions or touching custom templates.
-            if (profile.prompt.template === DEFAULT_SCENE_PROMPT || profile.prompt.template === TAG_SCENE_PROMPT) {
-                const definedMacros = new Set((profile.customMacros || []).map(macro => macro.id));
-                const fallbacks = {
-                    minwords: '120', maxwords: '500',
-                    perspective: '', camera: '', mood: '', focus: '', tone: '',
-                };
-                for (const [id, value] of Object.entries(fallbacks)) {
-                    if (!definedMacros.has(id)) {
-                        injectionContent = injectionContent.replaceAll(`{${id}}`, () => value);
-                    }
-                }
-            }
-
-            // Scan for LoRA triggers in recent chat messages
-            const context = getContext();
-            const chat = context.chat || [];
-            const loraDepth = (profile.loras && profile.loras.depth) ? profile.loras.depth : 5;
-            const recentMessages = chat.slice(-loraDepth);
-            const matches = await scanForTriggers(profile, recentMessages);
-
-            // If LoRA matches found, append their descriptions
-            if (matches.length > 0) {
-                const loraDescriptions = compileLoraDescriptions(matches);
-                if (loraDescriptions) {
-                    injectionContent += '\n' + loraDescriptions;
-                }
-            }
-
-            // If a character is selected, append the character defining prompt
-            const charProfileId = profile.activeCharacterProfileId;
-            const charProfile = charProfileId && settings.characterProfiles?.[charProfileId];
-            const characters = charProfile?.characters || [];
-            if (profile.activeCharacterId && characters.length > 0) {
-                const selectedChar = characters.find(c => c.id === profile.activeCharacterId);
-                if (selectedChar && selectedChar.prompt) {
-                    let charDefining = profile.promptConstruction?.characterDefining || '';
-                    if (charDefining) {
-                        // Resolve {outfits} placeholder - build list of outfit descriptions
-                        let outfitsList = '';
-                        if (selectedChar.outfits && selectedChar.outfits.length > 0) {
-                            outfitsList = selectedChar.outfits
-                                .filter(o => o.name && o.description)
-                                .map(o => `"${o.name}, ${o.description}"`)
-                                .join(',\n');
-                        }
-                        // Expand once so reference text remains literal, even if it
-                        // contains dollar signs or another reference placeholder.
-                        const characterReference = {
-                            characterName: selectedChar.name || '',
-                            character: selectedChar.prompt,
-                            outfits: outfitsList,
-                        };
-                        charDefining = charDefining.replace(/\{(characterName|character|outfits)\}/g,
-                            (_, key) => characterReference[key]);
-
-                        injectionContent += '\n' + charDefining;
-                    }
-                }
-            }
-
-            // Resolve user-defined custom macros on the injection content
-            if (profile.customMacros && profile.customMacros.length > 0) {
-                for (const macro of profile.customMacros) {
-                    const resolved = resolveCustomMacro(macro);
-                    injectionContent = injectionContent.replaceAll(`{${macro.id}}`, () => resolved);
-                }
-            }
+            const injectionContent = await buildInjectionContent(profile);
 
             // Build the injection message object
             const injectionMessage = {
@@ -194,6 +268,66 @@ export function initDetection() {
             console.log('[IGS] Injected prompt at depth', depth, 'with role', role);
         } catch (error) {
             console.error('[IGS] Error in prompt injection handler:', error);
+        }
+    };
+
+    // Handler for injecting prompts into text completion requests.
+    // Text completion sends a single prompt string with no per-message roles
+    // or insertion depths, so CHAT_COMPLETION_PROMPT_READY never fires in this
+    // mode. GENERATE_AFTER_DATA fires on the text completion path for every
+    // backend. When the prompt contains the {{igs_injection}} tag (placed by
+    // the user in their prompt configuration), the tag is resolved in place;
+    // otherwise the injection is appended to the end of the prompt.
+    textCompletionInjectionHandler = async (eventData, dryRun) => {
+        try {
+            // Skip prompt previews / token counts so they stay accurate and
+            // don't consume the frequency counter.
+            if (dryRun) {
+                return;
+            }
+
+            if (typeof eventData.prompt !== 'string') {
+                return;
+            }
+
+            const tagPresent = hasInjectionTag(eventData.prompt);
+            const profile = getActiveProfile();
+
+            // Without an active profile or with injection disabled, remove any
+            // leftover tag so the literal text never reaches the model.
+            if (!profile || !profile.prompt || !profile.prompt.enabled) {
+                if (tagPresent) {
+                    eventData.prompt = resolveInjectionTag(eventData.prompt, '');
+                }
+                return;
+            }
+
+            if (!shouldInjectThisGeneration(profile)) {
+                // Not this generation's turn: still strip the tag so no
+                // literal placeholder leaks into the prompt.
+                if (tagPresent) {
+                    eventData.prompt = resolveInjectionTag(eventData.prompt, '');
+                }
+                return;
+            }
+
+            const injectionContent = await buildInjectionContent(profile);
+
+            if (tagPresent) {
+                eventData.prompt = resolveInjectionTag(eventData.prompt, injectionContent);
+                console.log('[IGS] Resolved text completion injection tag');
+                return;
+            }
+
+            // Fallback for prompts without the tag: append at the end.
+            if (injectionContent) {
+                eventData.prompt = eventData.prompt
+                    ? `${eventData.prompt}\n\n${injectionContent}`
+                    : injectionContent;
+                console.log('[IGS] Injected prompt into text completion request (appended)');
+            }
+        } catch (error) {
+            console.error('[IGS] Error in text completion injection handler:', error);
         }
     };
 
@@ -283,6 +417,7 @@ export function initDetection() {
 
     // Register event handlers
     eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, promptInjectionHandler);
+    eventSource.on(event_types.GENERATE_AFTER_DATA, textCompletionInjectionHandler);
     eventSource.on(event_types.MESSAGE_RECEIVED, messageReceivedHandler);
 
     console.log('[IGS] Detection system initialized');
@@ -378,6 +513,12 @@ export function destroyDetection() {
         eventSource.removeListener(event_types.CHAT_COMPLETION_PROMPT_READY, promptInjectionHandler);
         promptInjectionHandler = null;
         console.log('[IGS] Removed prompt injection handler');
+    }
+
+    if (textCompletionInjectionHandler) {
+        eventSource.removeListener(event_types.GENERATE_AFTER_DATA, textCompletionInjectionHandler);
+        textCompletionInjectionHandler = null;
+        console.log('[IGS] Removed text completion injection handler');
     }
 
     if (messageReceivedHandler) {

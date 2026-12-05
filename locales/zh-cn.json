@@ -100,6 +100,7 @@
   "igs.modal.text.user-deep": "用户（深层）",
   "igs.modal.text.assistant-deep": "助手（深层）",
   "igs.modal.text.where-in-the-conversation-history-the-injection-is-placed": "指定在对话历史中的注入位置。",
+  "igs.modal.text.text-completion-tag-help": "文本补全模式说明：由于提示词是一个扁平字符串，位置和深度设置无法自动生效。如需自行指定注入位置，请在文本补全提示词的任意位置（例如提示词管理器条目中）添加标签 {{igs_injection}}。若未找到该标签，注入内容将追加到提示词末尾。",
   "igs.modal.text.scene-rules-combine-character-background-ongoing-story-changes-consistent-earlier-image-de": "场景规则结合角色背景、故事进展、先前图像描述的一致性和最新场景，生成完整的英文图像描述。",
   "igs.modal.text.use-scene-defaults": "使用场景默认值",
   "igs.modal.text.restore-previous-prompts": "恢复先前提示词",

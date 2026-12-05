@@ -432,6 +432,9 @@ function renderPromptInjectionTab() {
                 </div>
                 <div class="igs-hint"><span data-i18n="igs.modal.text.where-in-the-conversation-history-the-injection-is-placed">Where in the conversation history the injection is placed.</span></div>
             </div>
+            <div class="igs-modal-field">
+                <div class="igs-hint" data-i18n="igs.modal.text.text-completion-tag-help">Text Completion mode note: position and depth cannot be applied automatically, because the prompt is a single flat string. To place the injection yourself, add the tag {{igs_injection}} anywhere in your Text Completion prompt (for example, in a Prompt Manager item). If the tag is not found, the injection is appended to the end of the prompt.</div>
+            </div>
             `, tr('igs.modal.description.promptBehavior', 'Choose when and where image instructions enter the conversation.'))}
 
             ${renderSettingsGroup(tr('igs.modal.group.promptTemplate', 'Prompt template'), `
