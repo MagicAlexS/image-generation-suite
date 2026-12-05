@@ -7,12 +7,39 @@ import { createDefaultConnection, normalizeConnection } from './connectionSettin
 const EXTENSION_NAME = 'image-generation-suite';
 
 /**
+ * Generates a UUID v4 string.
+ * Falls back to a manual implementation when crypto.randomUUID is unavailable.
+ * randomUUID requires a secure context (HTTPS or localhost), so it throws on
+ * plain HTTP (e.g. accessing SillyTavern over LAN by IP) — this fallback keeps
+ * the extension working in those environments.
+ * @returns {string} A UUID v4 string.
+ */
+export function generateUUID() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        // getRandomValues is available in insecure contexts, unlike randomUUID.
+        crypto.getRandomValues(bytes);
+    } else {
+        for (let i = 0; i < 16; i++) {
+            bytes[i] = Math.floor(Math.random() * 256);
+        }
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // variant 1
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0'));
+    return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10, 16).join('')}`;
+}
+
+/**
  * Returns a new profile object with all default values filled in.
  * @param {string} name - The display name for the profile.
  * @returns {object} A fresh profile object with a unique ID and default settings.
  */
 export function getDefaultProfile(name) {
-    const id = crypto.randomUUID();
+    const id = generateUUID();
     return {
         id,
         name: name || 'Default',
@@ -234,7 +261,7 @@ export function getDefaultProfile(name) {
  * if they don't already exist.
  */
 export function initSettings() {
-    const defaultStyleProfileId = crypto.randomUUID();
+    const defaultStyleProfileId = generateUUID();
     const defaultStylesList = [
         {
             name: "Evilbaka",
@@ -257,7 +284,7 @@ export function initSettings() {
         // Migrate styles settings to styleProfiles if missing
         if (!settings.styleProfiles) {
             const legacyStyles = settings.styles || defaultStylesList;
-            const newProfileId = crypto.randomUUID();
+            const newProfileId = generateUUID();
             
             settings.styleProfiles = {
                 [newProfileId]: {
@@ -277,7 +304,7 @@ export function initSettings() {
 
         // Migrate lora settings to loraProfiles if missing
         if (!settings.loraProfiles) {
-            const newLoraProfileId = crypto.randomUUID();
+            const newLoraProfileId = generateUUID();
             settings.loraProfiles = {
                 [newLoraProfileId]: {
                     id: newLoraProfileId,
@@ -291,7 +318,7 @@ export function initSettings() {
 
         // Migrate character settings to characterProfiles if missing
         if (!settings.characterProfiles) {
-            const newCharProfileId = crypto.randomUUID();
+            const newCharProfileId = generateUUID();
             settings.characterProfiles = {
                 [newCharProfileId]: {
                     id: newCharProfileId,
@@ -408,8 +435,8 @@ export function initSettings() {
         return;
     }
 
-    const defaultLoraProfileId = crypto.randomUUID();
-    const defaultCharProfileId = crypto.randomUUID();
+    const defaultLoraProfileId = generateUUID();
+    const defaultCharProfileId = generateUUID();
     const defaultProfile = getDefaultProfile('Default');
     defaultProfile.activeStyleProfileId = defaultStyleProfileId;
     defaultProfile.activeLoraProfileId = defaultLoraProfileId;
@@ -570,7 +597,7 @@ export function duplicateProfile(id) {
     }
 
     const clone = JSON.parse(JSON.stringify(source));
-    clone.id = crypto.randomUUID();
+    clone.id = generateUUID();
     clone.name = `${source.name} (Copy)`;
 
     settings.profiles[clone.id] = clone;
@@ -698,7 +725,7 @@ export function addStyleProfile(name, styles = []) {
     const settings = getSettings();
     if (!settings.styleProfiles) settings.styleProfiles = {};
 
-    const id = crypto.randomUUID();
+    const id = generateUUID();
     const newProfile = {
         id,
         name: name || 'New Styles Profile',
@@ -769,7 +796,7 @@ export function duplicateStyleProfile(id) {
 
     const source = settings.styleProfiles[id];
     const clone = JSON.parse(JSON.stringify(source));
-    clone.id = crypto.randomUUID();
+    clone.id = generateUUID();
     clone.name = `${source.name} (Copy)`;
 
     settings.styleProfiles[clone.id] = clone;
@@ -823,7 +850,7 @@ export function importStyleProfile(jsonString) {
         const settings = getSettings();
         if (!settings.styleProfiles) settings.styleProfiles = {};
 
-        const id = crypto.randomUUID();
+        const id = generateUUID();
         const cleanStyles = imported.styles.map(s => ({
             name: s.name || 'Unnamed Style',
             description: s.description || '',
@@ -862,7 +889,7 @@ export function addLoraProfile(name, entries = []) {
     const settings = getSettings();
     if (!settings.loraProfiles) settings.loraProfiles = {};
 
-    const id = crypto.randomUUID();
+    const id = generateUUID();
     const newProfile = {
         id,
         name: name || 'New LoRA Profile',
@@ -932,7 +959,7 @@ export function duplicateLoraProfile(id) {
 
     const source = settings.loraProfiles[id];
     const clone = JSON.parse(JSON.stringify(source));
-    clone.id = crypto.randomUUID();
+    clone.id = generateUUID();
     clone.name = `${source.name} (Copy)`;
 
     settings.loraProfiles[clone.id] = clone;
@@ -986,9 +1013,9 @@ export function importLoraProfile(jsonString) {
         const settings = getSettings();
         if (!settings.loraProfiles) settings.loraProfiles = {};
 
-        const id = crypto.randomUUID();
+        const id = generateUUID();
         const cleanEntries = imported.entries.map(e => ({
-            id: e.id || crypto.randomUUID(),
+            id: e.id || generateUUID(),
             enabled: typeof e.enabled !== 'undefined' ? e.enabled : true,
             triggers: Array.isArray(e.triggers) ? e.triggers : [],
             description: e.description || '',
@@ -1027,7 +1054,7 @@ export function addCharacterProfile(name, characters = []) {
     const settings = getSettings();
     if (!settings.characterProfiles) settings.characterProfiles = {};
 
-    const id = crypto.randomUUID();
+    const id = generateUUID();
     const newProfile = {
         id,
         name: name || 'New Characters Profile',
@@ -1097,7 +1124,7 @@ export function duplicateCharacterProfile(id) {
 
     const source = settings.characterProfiles[id];
     const clone = JSON.parse(JSON.stringify(source));
-    clone.id = crypto.randomUUID();
+    clone.id = generateUUID();
     clone.name = `${source.name} (Copy)`;
 
     settings.characterProfiles[clone.id] = clone;
@@ -1151,9 +1178,9 @@ export function importCharacterProfile(jsonString) {
         const settings = getSettings();
         if (!settings.characterProfiles) settings.characterProfiles = {};
 
-        const id = crypto.randomUUID();
+        const id = generateUUID();
         const cleanCharacters = imported.characters.map(c => ({
-            id: c.id || crypto.randomUUID(),
+            id: c.id || generateUUID(),
             name: c.name || 'Unnamed Character',
             prompt: c.prompt || c.description || '',
             outfits: Array.isArray(c.outfits) ? c.outfits : [],

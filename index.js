@@ -491,7 +491,7 @@ $(function () {
         // Append extension to main settings menu dropdown
         $('#extensionsMenu').append(localizeHtml(`
             <div id="igs_extension_menu" class="list-group-item flex-container flexGap5">
-                <div class="fa-solid fa-image"></div>
+                <div class="fa-solid fa-image extensionsMenuExtensionButton"></div>
                 <span data-i18n="igs.app.menu">Image Gen Suite</span>
             </div>
         `));

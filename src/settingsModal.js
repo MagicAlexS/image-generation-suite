@@ -38,7 +38,8 @@ import {
     renameCharacterProfile,
     duplicateCharacterProfile,
     importCharacterProfile,
-    exportCharacterProfile
+    exportCharacterProfile,
+    generateUUID
 } from './profiles.js';
 
 import {
@@ -473,7 +474,9 @@ function renderPromptInjectionTab() {
             <div class="igs-modal-list-editor">
                 <div class="igs-modal-item-list">
                     <div class="igs-modal-item-list-header"><span data-i18n="igs.modal.text.macro-list">Macro list</span></div>
-                    ${macroListHtml}
+                    <div class="igs-modal-item-list-scroll">
+                        ${macroListHtml}
+                    </div>
                     <button class="igs-m-macro-add menu_button"><span data-i18n="igs.modal.text.add-macro">+ Add Macro</span></button>
                 </div>
                 <div class="igs-modal-item-editor">
@@ -1812,7 +1815,9 @@ function renderStylesTab() {
             <div class="igs-modal-list-editor">
                 <div class="igs-modal-item-list">
                     <div class="igs-modal-item-list-header"><span data-i18n="igs.modal.text.style-list">Style list</span></div>
-                    ${listItems}
+                    <div class="igs-modal-item-list-scroll">
+                        ${listItems}
+                    </div>
                     <div class="menu_button menu_button_icon igs-m-style-add" style="width:100%; margin-top: 6px;">
                         <i class="fa-solid fa-plus"></i>
                         <span><span data-i18n="igs.modal.text.add-style">Add Style</span></span>
@@ -2050,10 +2055,10 @@ function renderCharactersTab() {
         const char = chars[selectedCharIndex];
         const outfitsHtml = (char.outfits || []).map((outfit, oi) => `
             <div class="igs-modal-outfit-entry" data-outfit-index="${oi}">
-                <div class="igs-inline-group">
-                    <input type="text" class="text_pole igs-m-outfit-name" value="${esc(outfit.name || '')}" placeholder="Outfit name" data-i18n="[placeholder]igs.modal.attr.outfit-name" style="flex: 0 0 120px;">
-                    <input type="text" class="text_pole igs-m-outfit-desc" value="${esc(outfit.description || '')}" placeholder="Outfit description" data-i18n="[placeholder]igs.modal.attr.outfit-description" style="flex: 1;">
-                    <div class="menu_button menu_button_icon igs-m-outfit-delete" title="Remove outfit" data-i18n="[title]igs.modal.attr.remove-outfit" style="padding: 3px 6px;">
+                <div class="igs-inline-group igs-m-outfit-row">
+                    <input type="text" class="text_pole igs-m-outfit-name" value="${esc(outfit.name || '')}" placeholder="Outfit name" data-i18n="[placeholder]igs.modal.attr.outfit-name">
+                    <textarea class="text_pole igs-m-outfit-desc" rows="2" placeholder="Outfit description" data-i18n="[placeholder]igs.modal.attr.outfit-description">${esc(outfit.description || '')}</textarea>
+                    <div class="menu_button menu_button_icon igs-m-outfit-delete" title="Remove outfit" data-i18n="[title]igs.modal.attr.remove-outfit">
                         <i class="fa-solid fa-xmark"></i>
                     </div>
                 </div>
@@ -2116,7 +2121,9 @@ function renderCharactersTab() {
             <div class="igs-modal-list-editor">
                 <div class="igs-modal-item-list">
                     <div class="igs-modal-item-list-header"><span data-i18n="igs.modal.text.character-list">Character list</span></div>
-                    ${listItems}
+                    <div class="igs-modal-item-list-scroll">
+                        ${listItems}
+                    </div>
                     <div class="menu_button menu_button_icon igs-m-char-add" style="width:100%; margin-top: 6px;">
                         <i class="fa-solid fa-plus"></i>
                         <span><span data-i18n="igs.modal.text.add-character">Add Character</span></span>
@@ -2233,7 +2240,7 @@ function bindCharactersTab() {
     modal.on('click.igstab', '.igs-m-char-add', () => {
         const { characters: chars } = getActiveCharacters();
         chars.push({
-            id: crypto.randomUUID(),
+            id: generateUUID(),
             name: 'New Character',
             prompt: '',
             outfits: [],
@@ -2456,7 +2463,9 @@ function renderLorasTab() {
             <div class="igs-modal-list-editor">
                 <div class="igs-modal-item-list">
                     <div class="igs-modal-item-list-header"><span data-i18n="igs.modal.text.lora-list">LoRA list</span></div>
-                    ${listItems}
+                    <div class="igs-modal-item-list-scroll">
+                        ${listItems}
+                    </div>
                     <div class="menu_button menu_button_icon igs-m-lora-add" style="width:100%; margin-top: 6px;">
                         <i class="fa-solid fa-plus"></i>
                         <span><span data-i18n="igs.modal.text.add-lora">Add LoRA</span></span>
@@ -2673,6 +2682,11 @@ function renderActiveTab() {
     const modal = $('#igs_settings_root');
     if (!content.length) return;
 
+    // Remember list scroll positions: re-rendering replaces the DOM, which
+    // would otherwise snap every list back to the top (e.g. when selecting
+    // an item further down the list).
+    const listScrollTops = content.find('.igs-modal-item-list-scroll').map((_, el) => el.scrollTop).get();
+
     // Unbind tab-content handlers before rebinding.
     // This prevents duplicate handlers accumulating on tab re-render.
     // Navigation handlers use a separate event namespace on the root.
@@ -2693,6 +2707,13 @@ function renderActiveTab() {
         ${entry.render()}
     `));
     entry.bind();
+
+    // Restore list scroll positions captured before the re-render.
+    content.find('.igs-modal-item-list-scroll').each((i, el) => {
+        if (typeof listScrollTops[i] === 'number') {
+            el.scrollTop = listScrollTops[i];
+        }
+    });
 
     if (activeTabId === 'suite-hub') {
         modalCallbacks?.populateFloatingStyleSelect?.();

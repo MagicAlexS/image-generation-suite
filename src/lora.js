@@ -1,5 +1,5 @@
 import { saveSettingsDebounced } from '../../../../../script.js';
-import { getSettings, getActiveProfile, saveProfiles } from './profiles.js';
+import { getSettings, getActiveProfile, saveProfiles, generateUUID } from './profiles.js';
 import { classifySceneWithLLM } from './lora_agent.js';
 
 /**
@@ -39,7 +39,7 @@ export function addLoraEntry(profileId) {
     const entries = getLoraEntries(profile);
 
     const entry = {
-        id: crypto.randomUUID(),
+        id: generateUUID(),
         enabled: true,
         triggers: [],
         description: '',
