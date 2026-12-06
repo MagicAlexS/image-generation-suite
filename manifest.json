@@ -6,7 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "Maikyy",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "homePage": "https://github.com/MagicAlexS/image-generation-suite",
     "auto_update": false,
     "i18n": {
